@@ -69,10 +69,22 @@ export class WsTransport {
 
     const startPing = (socket: WebSocket) => {
       if (this.config.reconnect) {
+        let alive = true;
+        const markAlive = () => {
+          alive = true;
+        };
+        socket.on('pong', markAlive);
+        socket.on('message', markAlive);
+
         pingTimer = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.ping();
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (!alive) {
+            // Nothing arrived since the last ping. Drop the socket so 'close' triggers a reconnect.
+            socket.terminate();
+            return;
           }
+          alive = false;
+          socket.ping();
         }, this.config.pingInterval);
       }
     };
@@ -89,6 +101,7 @@ export class WsTransport {
 
       const url = `${WS_URL}?apiKey=${this.config.apiKey}`;
       ws = new WebSocket(url);
+      let errorReported = false;
 
       ws.on('open', () => {
         sendSubscription(ws!);
@@ -135,7 +148,7 @@ export class WsTransport {
         }
       });
 
-      ws.on('close', () => {
+      ws.on('close', (code: number) => {
         clearPing();
         if (closed) return;
 
@@ -150,11 +163,14 @@ export class WsTransport {
             return;
           }
           setTimeout(connect, this.config.reconnectInterval);
+        } else if (!errorReported) {
+          onError(new PullOracleConsumerTransportError(`WebSocket closed (code ${code})`));
         }
       });
 
       ws.on('error', (err: Error) => {
         if (!this.config.reconnect) {
+          errorReported = true;
           onError(new PullOracleConsumerTransportError('WebSocket error', undefined, err));
         }
       });
@@ -167,9 +183,9 @@ export class WsTransport {
       clearPing();
       if (ws) {
         ws.removeAllListeners();
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.close();
-        }
+        // Closing during the handshake makes ws emit 'error', which throws if nothing listens.
+        ws.on('error', () => {});
+        ws.close();
         ws = null;
       }
     };

@@ -554,4 +554,196 @@ describe('WsTransport', () => {
     unsub();
     await waitFor(50);
   });
+
+  it.each([
+    ['closes normally', 1000, (ws: WsType) => ws.close(1000)],
+    ['drops the connection', 1006, (ws: WsType) => ws.terminate()],
+  ])('reports an error when the server %s and reconnect=false', async (_name, code, end) => {
+    const setup = await setupServer();
+    wss = setup.wss;
+    wss.on('connection', (ws) => ws.on('message', () => end(ws)));
+
+    const transport = new WsTransport({ apiKey: 'key', reconnect: false });
+    const errors: Error[] = [];
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    await waitFor(200);
+    unsub();
+    expect(errors.map((e) => e.message)).toEqual([`WebSocket closed (code ${code})`]);
+  });
+
+  it('reports a failed connection only once when reconnect=false', async () => {
+    __setWsUrlForTesting('ws://127.0.0.1:1');
+    const transport = new WsTransport({ apiKey: 'key', reconnect: false });
+    const errors: Error[] = [];
+    transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    await waitFor(200);
+    expect(errors.map((e) => e.message)).toEqual(['WebSocket error']);
+  });
+
+  it('does not report an error for its own unsubscribe', async () => {
+    const setup = await setupServer();
+    wss = setup.wss;
+    const connected = new Promise<void>((resolve) => wss!.on('connection', () => resolve()));
+
+    const transport = new WsTransport({ apiKey: 'key', reconnect: false });
+    const errors: Error[] = [];
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    await connected;
+    unsub();
+    await waitFor(100);
+    expect(errors).toEqual([]);
+  });
+
+  it('reconnects when the server stops answering pings', async () => {
+    const port = await getPort();
+    wss = new WebSocketServer({ port, autoPong: false });
+    __setWsUrlForTesting(`ws://127.0.0.1:${port}`);
+    let connectionCount = 0;
+    wss.on('connection', () => connectionCount++);
+
+    const transport = new WsTransport({
+      apiKey: 'key',
+      reconnect: true,
+      reconnectInterval: 20,
+      maxReconnectAttempts: 10,
+      pingInterval: 50,
+    });
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: () => {},
+    });
+
+    await waitFor(300);
+    unsub();
+    expect(connectionCount).toBeGreaterThan(1);
+  });
+
+  it('keeps an idle connection open while pings are answered', async () => {
+    const setup = await setupServer();
+    wss = setup.wss;
+    let connectionCount = 0;
+    wss.on('connection', () => connectionCount++);
+
+    const transport = new WsTransport({
+      apiKey: 'key',
+      reconnect: true,
+      reconnectInterval: 20,
+      maxReconnectAttempts: 10,
+      pingInterval: 50,
+    });
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: () => {},
+    });
+
+    await waitFor(400);
+    unsub();
+    expect(connectionCount).toBe(1);
+  });
+
+  it('treats incoming messages as proof that the connection is alive', async () => {
+    const port = await getPort();
+    wss = new WebSocketServer({ port, autoPong: false });
+    __setWsUrlForTesting(`ws://127.0.0.1:${port}`);
+    let connectionCount = 0;
+    wss.on('connection', (ws) => {
+      connectionCount++;
+      const timer = setInterval(() => ws.send(JSON.stringify({ t: 'heartbeat' })), 20);
+      ws.on('close', () => clearInterval(timer));
+    });
+
+    const transport = new WsTransport({
+      apiKey: 'key',
+      reconnect: true,
+      reconnectInterval: 20,
+      maxReconnectAttempts: 10,
+      pingInterval: 100,
+    });
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: () => {},
+    });
+
+    await waitFor(500);
+    unsub();
+    expect(connectionCount).toBe(1);
+  });
+
+  it('closes the socket when unsubscribed while still connecting', async () => {
+    const port = await getPort();
+    let socketClosed = false;
+    wss = new WebSocketServer({
+      port,
+      // Hold the handshake so the client stays in CONNECTING.
+      verifyClient: ({ req }, done) => {
+        req.socket.on('close', () => (socketClosed = true));
+        setTimeout(() => done(true), 100);
+      },
+    });
+    __setWsUrlForTesting(`ws://127.0.0.1:${port}`);
+
+    const transport = new WsTransport({ apiKey: 'key', reconnect: false });
+    const errors: Error[] = [];
+    const unsub = transport.subscribe({
+      feedIds: ['1'],
+      feedType: 'public',
+      onData: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    await waitFor(50);
+    unsub();
+    await waitFor(250);
+    expect(socketClosed).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('does not crash when a connection fails after unsubscribe', async () => {
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => uncaught.push(err);
+    const existing = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    process.on('uncaughtException', onUncaught);
+
+    try {
+      __setWsUrlForTesting('ws://127.0.0.1:1');
+      const transport = new WsTransport({ apiKey: 'key', reconnect: false });
+      const unsub = transport.subscribe({
+        feedIds: ['1'],
+        feedType: 'public',
+        onData: () => {},
+        onError: () => {},
+      });
+      unsub();
+      await waitFor(100);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      existing.forEach((l) => process.on('uncaughtException', l));
+    }
+    expect(uncaught).toEqual([]);
+  });
 });

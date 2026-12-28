@@ -145,7 +145,7 @@ Provide `ws` configuration when you plan to call `subscribe`. In Node.js, instal
 | `ws.reconnect` | `boolean` | Yes, when `ws` is provided | Enables or disables automatic reconnection. |
 | `ws.reconnectInterval` | `number` | Required when `ws.reconnect: true` | Delay between reconnect attempts in milliseconds. |
 | `ws.maxReconnectAttempts` | `number` | Required when `ws.reconnect: true` | Maximum reconnect attempts before surfacing an error. |
-| `ws.pingInterval` | `number` | Required when `ws.reconnect: true` | Ping interval in milliseconds for keepalive behavior. |
+| `ws.pingInterval` | `number` | Required when `ws.reconnect: true` | Ping interval in milliseconds. If nothing arrives between two pings, the connection is treated as lost and reconnected. |
 
 #### Validation configuration
 
@@ -232,7 +232,7 @@ Subscribe to real-time price updates via WebSocket. This requires `ws` configura
 | `feedIds` | `string[]` | Yes | Non-empty array of feed ID strings with no duplicates. |
 | `feedType` | `'public' \| 'private'` | Yes | Feed type: `'public'` for public feeds or `'private'` for private feeds. |
 | `onUpdate` | `(data: PriceData) => void` | Yes | Callback invoked on each price update. |
-| `onError` | `(err: Error) => void` | No | Callback invoked when a transport or processing error occurs. |
+| `onError` | `(err: Error) => void` | No | Callback invoked when a transport or processing error occurs, including when the connection closes and `ws.reconnect` is `false`. |
 
 When `validate: true`, WebSocket data that fails validation falls back to an HTTP fetch for the same feeds.
 
